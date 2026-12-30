@@ -4,6 +4,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery, BufferedInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiohttp import web
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ELEVEN_KEY = os.environ["ELEVENLABS_API_KEY"]
@@ -115,6 +116,14 @@ async def speak(m: Message):
                          caption=f"{VOICES[voice][0]} · {used+len(text)}/{DAILY_LIMIT}")
 
 async def main():
+    # Render bepul Web Service uchun kichkina sayt (port ochiq turishi shart)
+    async def home(request):
+        return web.Response(text="Ovoz bot ishlayapti")
+    app = web.Application()
+    app.router.add_get("/", home)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 10000))).start()
     await load_voices()
     await dp.start_polling(bot)
 
