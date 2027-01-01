@@ -4,7 +4,6 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery, BufferedInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from aiohttp import web
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ELEVEN_KEY = os.environ["ELEVENLABS_API_KEY"]
@@ -12,29 +11,14 @@ MODEL = "eleven_v3"          # o'zbek tili shu modelda bor
 DAILY_LIMIT = 500            # bitta odamga kuniga belgi (bepul tarifni asraydi)
 MAX_TEXT = 1000              # bitta xabar uzunligi
 
-# Ovozlar: bot ishga tushganda ID larni ElevenLabsdan o'zi topadi
-VOICE_NAMES = {
-    "davronbek": ("🎙 Davronbek (jurnalist)", "Davronbek"),
-    "asilbek":   ("📣 Asilbek (reklama)",     "Asilbek"),
-    "sarhad":    ("📖 Sarhad Siz (hikoyachi)","Sarhad Siz"),
-    "mirjalol":  ("🌙 Mirjalol (tinch)",      "Mirjalol"),
-    "mirzaev":   ("🗣 Mirzaev",               "Mirzaev"),
+# Ovozlar: nom -> voice_id (ElevenLabs saytidan ko'chiriladi)
+VOICES = {
+    "davronbek": ("🎙 Davronbek (jurnalist)", "agoC45V78njTIxYzwmSb"),
+    "asilbek":   ("📣 Asilbek (reklama)",     "fytsqG6MLzC2aCSw7MLa"),
+    "sarhad":    ("📖 Sarhad Siz (hikoyachi)","rwtcHtZgYU6HN2zLNBlf"),
+    "mirjalol":  ("🌙 Mirjalol (tinch)",      "cfWx14ZbaEUT4BjIA5tH"),
+    "mirzaev":   ("🗣 Mirzaev",               "RaNVfTYq3HYeFPLng6XN"),
 }
-VOICES = {"davronbek": (VOICE_NAMES["davronbek"][0], "agoC45V78njTIxYzwmSb")}
-
-async def load_voices():
-    async with httpx.AsyncClient(timeout=60) as client:
-        for key, (label, search) in VOICE_NAMES.items():
-            try:
-                r = await client.get("https://api.elevenlabs.io/v1/shared-voices",
-                    headers={"xi-api-key": ELEVEN_KEY},
-                    params={"search": search, "page_size": 10})
-                for v in r.json().get("voices", []):
-                    if search.lower() in v.get("name", "").lower():
-                        VOICES[key] = (label, v["voice_id"]); break
-            except Exception as e:
-                print("ovoz topilmadi:", search, e)
-    print("Topilgan ovozlar:", list(VOICES), flush=True)
 
 db = sqlite3.connect("bot.db")
 db.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, voice TEXT DEFAULT 'davronbek', used INTEGER DEFAULT 0, day TEXT)")
@@ -91,16 +75,17 @@ async def tts(text, voice_id):
         r = await client.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             headers={"xi-api-key": ELEVEN_KEY},
-            json={"text": text, "model_id": MODEL,
-                  "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}})
-        r.raise_for_status()
+            json={"text": text, "model_id": "eleven_v3",
+                  "language_code": "uz",
+                  "voice_settings": {"stability": 0.5}})
+        if r.status_code != 200:
+            raise Exception(f"{r.status_code}: {r.text[:300]}")
         return r.content
 
 @dp.message(F.text)
 async def speak(m: Message):
     text = m.text.strip()
     voice, used = get_user(m.from_user.id)
-    if voice not in VOICES: voice = "davronbek"
     if len(text) > MAX_TEXT:
         return await m.answer(f"Matn juda uzun, {MAX_TEXT} belgigacha yoz.")
     if used + len(text) > DAILY_LIMIT:
@@ -116,15 +101,6 @@ async def speak(m: Message):
                          caption=f"{VOICES[voice][0]} · {used+len(text)}/{DAILY_LIMIT}")
 
 async def main():
-    # Render bepul Web Service uchun kichkina sayt (port ochiq turishi shart)
-    async def home(request):
-        return web.Response(text="Ovoz bot ishlayapti")
-    app = web.Application()
-    app.router.add_get("/", home)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 10000))).start()
-    await load_voices()
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
