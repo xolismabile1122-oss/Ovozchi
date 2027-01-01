@@ -76,7 +76,6 @@ async def tts(text, voice_id):
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             headers={"xi-api-key": ELEVEN_KEY},
             json={"text": text, "model_id": "eleven_v3",
-                  "language_code": "uz",
                   "voice_settings": {"stability": 0.5}})
         if r.status_code != 200:
             raise Exception(f"{r.status_code}: {r.text[:300]}")
