@@ -1,4 +1,5 @@
-import os, asyncio, sqlite3, datetime
+import os, asyncio, sqlite3, datetime, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import httpx
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
@@ -7,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ELEVEN_KEY = os.environ["ELEVENLABS_API_KEY"]
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 MODEL = "eleven_v3"          # o'zbek tili shu modelda bor
 DAILY_LIMIT = 500            # bitta odamga kuniga belgi (bepul tarifni asraydi)
 MAX_TEXT = 1000              # bitta xabar uzunligi
@@ -54,8 +56,36 @@ async def start(m: Message):
         "Salom! Matn yoz, men uni tabiiy o'zbek ovozida o'qib beraman.\n\n"
         f"Hozirgi ovoz: {VOICES[voice][0]}\n"
         f"Bugungi limit: {used}/{DAILY_LIMIT} belgi\n\n"
-        "/ovozlar — ovoz tanlash",
+        "/ovozlar — ovoz tanlash\n\nVersiya: v6",
         reply_markup=voice_kb(voice))
+
+
+def is_admin(uid):
+    return ADMIN_ID != 0 and uid == ADMIN_ID
+
+@dp.message(Command("id"))
+async def my_id(m: Message):
+    await m.answer(f"Sening ID ing: `{m.from_user.id}`", parse_mode="Markdown")
+
+@dp.message(Command("statistika"))
+async def stats(m: Message):
+    if not is_admin(m.from_user.id):
+        return await m.answer("Bu buyruq faqat admin uchun.")
+    today = str(datetime.date.today())
+    users = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    used_today = db.execute("SELECT COALESCE(SUM(used),0) FROM users WHERE day=?", (today,)).fetchone()[0]
+    text = f"📊 Statistika\n\n👥 Foydalanuvchilar: {users}\n📝 Bugun ishlatilgan: {used_today} belgi\n"
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.get("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": ELEVEN_KEY})
+            s = r.json()
+        used_c, limit_c = s.get("character_count",0), s.get("character_limit",0)
+        reset = s.get("next_character_count_reset_unix")
+        reset_txt = datetime.datetime.fromtimestamp(reset).strftime("%d.%m.%Y") if reset else "?"
+        text += f"\n🎙 ElevenLabs ({s.get('tier','?')})\nKredit: {used_c} / {limit_c}\nQoldi: {limit_c-used_c} belgi\nYangilanadi: {reset_txt}"
+    except Exception as e:
+        text += f"\nElevenLabs ma'lumoti olinmadi: {e}"
+    await m.answer(text)
 
 @dp.message(Command("ovozlar"))
 async def voices(m: Message):
@@ -73,10 +103,9 @@ async def pick(c: CallbackQuery):
 async def tts(text, voice_id):
     async with httpx.AsyncClient(timeout=120) as client:
         r = await client.post(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128",
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             headers={"xi-api-key": ELEVEN_KEY},
             json={"text": text, "model_id": "eleven_v3",
-                  "language_code": "uz",
                   "voice_settings": {"stability": 0.5}})
         if r.status_code != 200:
             raise Exception(f"{r.status_code}: {r.text[:300]}")
@@ -88,7 +117,7 @@ async def speak(m: Message):
     voice, used = get_user(m.from_user.id)
     if len(text) > MAX_TEXT:
         return await m.answer(f"Matn juda uzun, {MAX_TEXT} belgigacha yoz.")
-    if used + len(text) > DAILY_LIMIT:
+    if not is_admin(m.from_user.id) and used + len(text) > DAILY_LIMIT:
         return await m.answer(f"Bugungi limiting tugadi ({used}/{DAILY_LIMIT}). Ertaga yana bo'ladi.")
     wait = await m.answer("🎧 Ovoz tayyorlanmoqda...")
     try:
@@ -97,10 +126,20 @@ async def speak(m: Message):
         return await wait.edit_text(f"Xato chiqdi: {e}")
     db.execute("UPDATE users SET used=used+? WHERE id=?", (len(text), m.from_user.id)); db.commit()
     await wait.delete()
-    await m.answer_audio(BufferedInputFile(audio, "ovozchi.mp3"), title="Ovozchi", performer=VOICES[voice][0],
-                         caption=f"{VOICES[voice][0]} · {used+len(text)}/{DAILY_LIMIT}")
+    await m.answer_audio(BufferedInputFile(audio, "ovoz.mp3"),
+                         caption=f"{VOICES[voice][0]} · " + ("admin, cheksiz" if is_admin(m.from_user.id) else f"{used+len(text)}/{DAILY_LIMIT}"))
+
+
+class _H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"Ovozchi bot ishlayapti")
+    def log_message(self, *a): pass
+
+def run_web():
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), _H).serve_forever()
 
 async def main():
+    threading.Thread(target=run_web, daemon=True).start()
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
