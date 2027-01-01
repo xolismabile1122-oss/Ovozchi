@@ -1,4 +1,5 @@
-import os, asyncio, sqlite3, datetime
+import os, asyncio, sqlite3, datetime, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import httpx
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
@@ -76,6 +77,7 @@ async def tts(text, voice_id):
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             headers={"xi-api-key": ELEVEN_KEY},
             json={"text": text, "model_id": "eleven_v3",
+                  "language_code": "uz",
                   "voice_settings": {"stability": 0.5}})
         if r.status_code != 200:
             raise Exception(f"{r.status_code}: {r.text[:300]}")
@@ -99,7 +101,19 @@ async def speak(m: Message):
     await m.answer_voice(BufferedInputFile(audio, "ovoz.mp3"),
                          caption=f"{VOICES[voice][0]} · {used+len(text)}/{DAILY_LIMIT}")
 
+# Render port talab qiladi, shuning uchun kichkina veb server
+class _H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"Ovozchi bot ishlayapti")
+    def log_message(self, *a): pass
+
+def run_web():
+    port = int(os.environ.get("PORT", 10000))
+    HTTPServer(("0.0.0.0", port), _H).serve_forever()
+
+
 async def main():
+    threading.Thread(target=run_web, daemon=True).start()
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
